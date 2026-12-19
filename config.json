@@ -1,1 +1,9 @@
 
+{
+    "app_name": "Modelbot",
+    "version": "1.0",
+    "models_folder": "models/input",
+    "scripts_folder": "scripts",
+    "output_folder": "output",
+    "logs_folder": "logs"
+}
