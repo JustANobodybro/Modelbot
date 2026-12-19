@@ -29,17 +29,28 @@ SCRIPT_TYPES = ["Script", "LocalScript", "ModuleScript"]
 
 class ModelBot(App):
 
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+
+        # Saved script data
+        self.script_enabled = {}
+        self.script_sources = {}
+
+        # UI widgets
+        self.script_toggles = {}
+        self.script_editors = {}
+
+        self.models = []
+        self.saved_name = ""
+        self.saved_description = ""
+
+        self.load_config()
+
     def build(self):
         self.title = "ModelBot"
 
         for folder in (INPUT, OUTPUT, SCRIPTS):
             folder.mkdir(parents=True, exist_ok=True)
-
-        self.models = []
-        self.script_enabled = {}
-        self.script_editors = {}
-
-        self.load_config()
 
         root = BoxLayout(
             orientation="vertical",
@@ -68,6 +79,7 @@ class ModelBot(App):
             spacing=dp(5),
             size_hint_y=None
         )
+
         self.model_list.bind(
             minimum_height=self.model_list.setter("height")
         )
@@ -83,7 +95,7 @@ class ModelBot(App):
         )
 
         self.add_button(controls, "Import", self.import_models)
-        self.add_button(controls, "Remove", self.remove_model)
+        self.add_button(controls, "Remove Last", self.remove_model)
         self.add_button(controls, "Refresh", self.refresh_models)
 
         root.add_widget(controls)
@@ -102,18 +114,16 @@ class ModelBot(App):
                 spacing=dp(5)
             )
 
-            toggle = CheckBox(
-                active=self.script_enabled.get(
-                    script_type, False
-                ),
-                size_hint_y=None,
-                height=dp(40)
-            )
-
             toggle_label = Label(
                 text=f"Enable {script_type}",
                 size_hint_y=None,
                 height=dp(35)
+            )
+
+            toggle = CheckBox(
+                active=self.script_enabled.get(script_type, False),
+                size_hint_y=None,
+                height=dp(40)
             )
 
             toggle.bind(
@@ -122,7 +132,7 @@ class ModelBot(App):
             )
 
             editor = TextInput(
-                text=self.script_editors.get(script_type, ""),
+                text=self.script_sources.get(script_type, ""),
                 multiline=True,
                 size_hint_y=1,
                 hint_text=f"Enter {script_type} code..."
@@ -133,7 +143,7 @@ class ModelBot(App):
                 self.set_source(name, value)
             )
 
-            self.script_enabled[script_type] = toggle
+            self.script_toggles[script_type] = toggle
             self.script_editors[script_type] = editor
 
             content.add_widget(toggle_label)
@@ -147,6 +157,7 @@ class ModelBot(App):
 
         self.model_name = TextInput(
             hint_text="Model name",
+            text=self.saved_name,
             multiline=False,
             size_hint_y=None,
             height=dp(42)
@@ -154,6 +165,7 @@ class ModelBot(App):
 
         self.description = TextInput(
             hint_text="Model description",
+            text=self.saved_description,
             multiline=False,
             size_hint_y=None,
             height=dp(42)
@@ -168,13 +180,8 @@ class ModelBot(App):
             spacing=dp(6)
         )
 
-        self.add_button(
-            bottom, "Save Config", self.save_config
-        )
-
-        self.add_button(
-            bottom, "Prepare Batch", self.prepare_batch
-        )
+        self.add_button(bottom, "Save Config", self.save_config)
+        self.add_button(bottom, "Prepare Batch", self.prepare_batch)
 
         root.add_widget(bottom)
 
@@ -194,10 +201,11 @@ class ModelBot(App):
         self.script_enabled[name] = value
 
     def set_source(self, name, value):
-        self.script_editors[name] = value
+        self.script_sources[name] = value
 
     def refresh_models(self, *args):
         self.models = list(INPUT.glob("*.rbxm"))
+
         self.model_list.clear_widgets()
 
         for model in self.models:
@@ -214,14 +222,15 @@ class ModelBot(App):
         if platform == "android":
             self.show_message(
                 "Android file access",
-                "Place RBXM files in the app's models/input "
-                "folder using a file manager, then press Refresh."
+                "Place RBXM files in:\n"
+                f"{INPUT}\n\n"
+                "Then press Refresh."
             )
             return
 
-        from tkinter import Tk, filedialog
-
         try:
+            from tkinter import Tk, filedialog
+
             window = Tk()
             window.withdraw()
 
@@ -253,6 +262,7 @@ class ModelBot(App):
         try:
             model.unlink()
             self.refresh_models()
+
         except OSError as error:
             self.show_message("Remove Error", str(error))
 
@@ -264,13 +274,16 @@ class ModelBot(App):
         }
 
         for name in SCRIPT_TYPES:
+            source = self.script_sources.get(name, "")
+            enabled = self.script_enabled.get(name, False)
+
             data["scripts"][name] = {
-                "enabled": bool(self.script_enabled[name].active),
-                "source": self.script_editors[name].text
+                "enabled": bool(enabled),
+                "source": source
             }
 
             (SCRIPTS / f"{name}.lua").write_text(
-                self.script_editors[name].text,
+                source,
                 encoding="utf-8"
             )
 
@@ -291,23 +304,26 @@ class ModelBot(App):
             )
 
             self.saved_name = data.get("model_name", "")
-            self.saved_description = data.get(
-                "description", ""
-            )
+            self.saved_description = data.get("description", "")
 
             scripts = data.get("scripts", {})
 
             for name in SCRIPT_TYPES:
                 item = scripts.get(name, {})
+
                 self.script_enabled[name] = item.get(
                     "enabled", False
                 )
-                self.script_editors[name] = item.get(
+
+                self.script_sources[name] = item.get(
                     "source", ""
                 )
 
         except (OSError, json.JSONDecodeError):
-            pass
+            self.saved_name = ""
+            self.saved_description = ""
+            self.script_enabled = {}
+            self.script_sources = {}
 
     def prepare_batch(self, *args):
         if not self.models:
@@ -326,7 +342,7 @@ class ModelBot(App):
         for model in self.models:
             selected = [
                 name for name in SCRIPT_TYPES
-                if self.script_enabled[name].active
+                if self.script_enabled.get(name, False)
             ]
 
             manifest["models"].append({
@@ -343,9 +359,7 @@ class ModelBot(App):
             encoding="utf-8"
         )
 
-        self.status.text = (
-            f"Prepared {len(self.models)} models"
-        )
+        self.status.text = f"Prepared {len(self.models)} models"
 
         self.show_message(
             "Batch Prepared",
@@ -357,7 +371,10 @@ class ModelBot(App):
     def show_message(self, title, message):
         popup = Popup(
             title=title,
-            content=Label(text=message),
+            content=Label(
+                text=message,
+                halign="center"
+            ),
             size_hint=(0.85, 0.4)
         )
         popup.open()
