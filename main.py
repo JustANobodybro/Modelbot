@@ -1,272 +1,367 @@
 
+import os
 import sys
 import json
 import shutil
 from pathlib import Path
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (
-    QApplication, QMainWindow, QWidget, QVBoxLayout,
-    QHBoxLayout, QPushButton, QListWidget, QPlainTextEdit,
-    QLabel, QTabWidget, QCheckBox, QLineEdit,
-    QFileDialog, QMessageBox, QSplitter
-)
+from kivy.app import App
+from kivy.metrics import dp
+from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.gridlayout import GridLayout
+from kivy.uix.label import Label
+from kivy.uix.button import Button
+from kivy.uix.textinput import TextInput
+from kivy.uix.checkbox import CheckBox
+from kivy.uix.scrollview import ScrollView
+from kivy.uix.tabbedpanel import TabbedPanel, TabbedPanelItem
+from kivy.uix.popup import Popup
+from kivy.utils import platform
 
 BASE = Path(__file__).parent
 INPUT = BASE / "models" / "input"
-OUTPUT = BASE / "output" / "modified"
+OUTPUT = BASE / "output"
 SCRIPTS = BASE / "scripts"
 CONFIG = BASE / "config.json"
 
 SCRIPT_TYPES = ["Script", "LocalScript", "ModuleScript"]
 
 
-class ModelBot(QMainWindow):
-    def __init__(self):
-        super().__init__()
+class ModelBot(App):
 
-        self.setWindowTitle("ModelBot | Roblox Model Manager")
-        self.resize(1050, 700)
+    def build(self):
+        self.title = "ModelBot"
 
         for folder in (INPUT, OUTPUT, SCRIPTS):
             folder.mkdir(parents=True, exist_ok=True)
 
         self.models = []
-        self.editors = {}
-        self.enabled = {}
+        self.script_enabled = {}
+        self.script_editors = {}
 
-        self.build_ui()
         self.load_config()
-        self.refresh_models()
 
-    def build_ui(self):
-        root = QWidget()
-        self.setCentralWidget(root)
-        layout = QVBoxLayout(root)
-
-        title = QLabel("MODELBOT")
-        title.setStyleSheet(
-            "font-size:26px;font-weight:bold;color:#55aaff"
+        root = BoxLayout(
+            orientation="vertical",
+            padding=dp(12),
+            spacing=dp(8)
         )
-        layout.addWidget(title)
 
-        splitter = QSplitter(Qt.Horizontal)
+        title = Label(
+            text="[b]MODELBOT[/b]",
+            markup=True,
+            font_size="26sp",
+            size_hint_y=None,
+            height=dp(50)
+        )
+        root.add_widget(title)
 
-        left = QWidget()
-        left_layout = QVBoxLayout(left)
+        self.status = Label(
+            text="Ready",
+            size_hint_y=None,
+            height=dp(35)
+        )
+        root.add_widget(self.status)
 
-        left_layout.addWidget(QLabel("Model Queue"))
+        self.model_list = GridLayout(
+            cols=1,
+            spacing=dp(5),
+            size_hint_y=None
+        )
+        self.model_list.bind(
+            minimum_height=self.model_list.setter("height")
+        )
 
-        self.model_list = QListWidget()
-        left_layout.addWidget(self.model_list)
+        scroll = ScrollView(size_hint_y=0.3)
+        scroll.add_widget(self.model_list)
+        root.add_widget(scroll)
 
-        import_btn = QPushButton("Import RBXM")
-        import_btn.clicked.connect(self.import_models)
-        left_layout.addWidget(import_btn)
+        controls = BoxLayout(
+            size_hint_y=None,
+            height=dp(45),
+            spacing=dp(6)
+        )
 
-        remove_btn = QPushButton("Remove Selected")
-        remove_btn.clicked.connect(self.remove_model)
-        left_layout.addWidget(remove_btn)
+        self.add_button(controls, "Import", self.import_models)
+        self.add_button(controls, "Remove", self.remove_model)
+        self.add_button(controls, "Refresh", self.refresh_models)
 
-        splitter.addWidget(left)
+        root.add_widget(controls)
 
-        right = QWidget()
-        right_layout = QVBoxLayout(right)
-
-        right_layout.addWidget(QLabel("Script Configuration"))
-
-        self.tabs = QTabWidget()
+        self.tabs = TabbedPanel(
+            do_default_tab=False,
+            size_hint_y=0.55
+        )
 
         for script_type in SCRIPT_TYPES:
-            page = QWidget()
-            page_layout = QVBoxLayout(page)
+            tab = TabbedPanelItem(text=script_type)
 
-            checkbox = QCheckBox(f"Enable {script_type}")
-            editor = QPlainTextEdit()
-            editor.setPlaceholderText(
-                f"Enter {script_type} source code..."
+            content = BoxLayout(
+                orientation="vertical",
+                padding=dp(5),
+                spacing=dp(5)
             )
 
-            self.enabled[script_type] = checkbox
-            self.editors[script_type] = editor
+            toggle = CheckBox(
+                active=self.script_enabled.get(
+                    script_type, False
+                ),
+                size_hint_y=None,
+                height=dp(40)
+            )
 
-            page_layout.addWidget(checkbox)
-            page_layout.addWidget(editor)
+            toggle_label = Label(
+                text=f"Enable {script_type}",
+                size_hint_y=None,
+                height=dp(35)
+            )
 
-            self.tabs.addTab(page, script_type)
+            toggle.bind(
+                active=lambda instance, value, name=script_type:
+                self.set_enabled(name, value)
+            )
 
-        right_layout.addWidget(self.tabs)
-        splitter.addWidget(right)
+            editor = TextInput(
+                text=self.script_editors.get(script_type, ""),
+                multiline=True,
+                size_hint_y=1,
+                hint_text=f"Enter {script_type} code..."
+            )
 
-        layout.addWidget(splitter)
+            editor.bind(
+                text=lambda instance, value, name=script_type:
+                self.set_source(name, value)
+            )
 
-        self.model_name = QLineEdit()
-        self.model_name.setPlaceholderText("Model name")
+            self.script_enabled[script_type] = toggle
+            self.script_editors[script_type] = editor
 
-        self.description = QLineEdit()
-        self.description.setPlaceholderText("Model description")
+            content.add_widget(toggle_label)
+            content.add_widget(toggle)
+            content.add_widget(editor)
 
-        layout.addWidget(self.model_name)
-        layout.addWidget(self.description)
+            tab.add_widget(content)
+            self.tabs.add_widget(tab)
 
-        buttons = QHBoxLayout()
+        root.add_widget(self.tabs)
 
-        prepare = QPushButton("Prepare Models")
-        prepare.clicked.connect(self.prepare_models)
-
-        save = QPushButton("Save Configuration")
-        save.clicked.connect(self.save_config)
-
-        buttons.addWidget(prepare)
-        buttons.addWidget(save)
-
-        layout.addLayout(buttons)
-
-        self.status = QLabel("Ready")
-        layout.addWidget(self.status)
-
-    def refresh_models(self):
-        self.model_list.clear()
-
-        self.models = sorted(INPUT.glob("*.rbxm"))
-
-        for model in self.models:
-            self.model_list.addItem(model.name)
-
-        self.status.setText(f"{len(self.models)} models loaded")
-
-    def import_models(self):
-        files, _ = QFileDialog.getOpenFileNames(
-            self,
-            "Import Roblox Models",
-            "",
-            "Roblox Models (*.rbxm)"
+        self.model_name = TextInput(
+            hint_text="Model name",
+            multiline=False,
+            size_hint_y=None,
+            height=dp(42)
         )
 
-        for file in files:
-            source = Path(file)
-            destination = INPUT / source.name
+        self.description = TextInput(
+            hint_text="Model description",
+            multiline=False,
+            size_hint_y=None,
+            height=dp(42)
+        )
 
-            if source.resolve() != destination.resolve():
-                shutil.copy2(source, destination)
+        root.add_widget(self.model_name)
+        root.add_widget(self.description)
+
+        bottom = BoxLayout(
+            size_hint_y=None,
+            height=dp(48),
+            spacing=dp(6)
+        )
+
+        self.add_button(
+            bottom, "Save Config", self.save_config
+        )
+
+        self.add_button(
+            bottom, "Prepare Batch", self.prepare_batch
+        )
+
+        root.add_widget(bottom)
 
         self.refresh_models()
 
-    def remove_model(self):
-        row = self.model_list.currentRow()
+        return root
 
-        if row < 0:
+    def add_button(self, parent, text, callback):
+        button = Button(
+            text=text,
+            size_hint_x=1
+        )
+        button.bind(on_release=callback)
+        parent.add_widget(button)
+
+    def set_enabled(self, name, value):
+        self.script_enabled[name] = value
+
+    def set_source(self, name, value):
+        self.script_editors[name] = value
+
+    def refresh_models(self, *args):
+        self.models = list(INPUT.glob("*.rbxm"))
+        self.model_list.clear_widgets()
+
+        for model in self.models:
+            label = Label(
+                text=model.name,
+                size_hint_y=None,
+                height=dp(35)
+            )
+            self.model_list.add_widget(label)
+
+        self.status.text = f"{len(self.models)} models loaded"
+
+    def import_models(self, *args):
+        if platform == "android":
+            self.show_message(
+                "Android file access",
+                "Place RBXM files in the app's models/input "
+                "folder using a file manager, then press Refresh."
+            )
             return
 
-        model = self.models[row]
+        from tkinter import Tk, filedialog
 
-        if model.exists():
+        try:
+            window = Tk()
+            window.withdraw()
+
+            files = filedialog.askopenfilenames(
+                filetypes=[("Roblox Models", "*.rbxm")]
+            )
+
+            window.destroy()
+
+            for file in files:
+                source = Path(file)
+                destination = INPUT / source.name
+
+                if source.resolve() != destination.resolve():
+                    shutil.copy2(source, destination)
+
+            self.refresh_models()
+
+        except Exception as error:
+            self.show_message("Import Error", str(error))
+
+    def remove_model(self, *args):
+        if not self.models:
+            self.show_message("Models", "No models available.")
+            return
+
+        model = self.models[-1]
+
+        try:
             model.unlink()
+            self.refresh_models()
+        except OSError as error:
+            self.show_message("Remove Error", str(error))
 
-        self.refresh_models()
-
-    def save_config(self):
+    def save_config(self, *args):
         data = {
-            "model_name": self.model_name.text(),
-            "description": self.description.text(),
-            "scripts": {
-                name: {
-                    "enabled": self.enabled[name].isChecked(),
-                    "source": self.editors[name].toPlainText()
-                }
-                for name in SCRIPT_TYPES
-            }
+            "model_name": self.model_name.text,
+            "description": self.description.text,
+            "scripts": {}
         }
+
+        for name in SCRIPT_TYPES:
+            data["scripts"][name] = {
+                "enabled": bool(self.script_enabled[name].active),
+                "source": self.script_editors[name].text
+            }
+
+            (SCRIPTS / f"{name}.lua").write_text(
+                self.script_editors[name].text,
+                encoding="utf-8"
+            )
 
         CONFIG.write_text(
             json.dumps(data, indent=4),
             encoding="utf-8"
         )
 
-        for name in SCRIPT_TYPES:
-            script_file = SCRIPTS / f"{name}.lua"
-            script_file.write_text(
-                self.editors[name].toPlainText(),
-                encoding="utf-8"
-            )
-
-        self.status.setText("Configuration saved")
+        self.status.text = "Configuration saved"
 
     def load_config(self):
         if not CONFIG.exists():
             return
 
         try:
-            data = json.loads(CONFIG.read_text(encoding="utf-8"))
-
-            self.model_name.setText(data.get("model_name", ""))
-            self.description.setText(data.get("description", ""))
-
-            for name in SCRIPT_TYPES:
-                item = data.get("scripts", {}).get(name, {})
-
-                self.enabled[name].setChecked(
-                    item.get("enabled", False)
-                )
-
-                self.editors[name].setPlainText(
-                    item.get("source", "")
-                )
-
-        except (json.JSONDecodeError, OSError) as error:
-            QMessageBox.warning(
-                self, "Configuration Error", str(error)
+            data = json.loads(
+                CONFIG.read_text(encoding="utf-8")
             )
 
-    def prepare_models(self):
+            self.saved_name = data.get("model_name", "")
+            self.saved_description = data.get(
+                "description", ""
+            )
+
+            scripts = data.get("scripts", {})
+
+            for name in SCRIPT_TYPES:
+                item = scripts.get(name, {})
+                self.script_enabled[name] = item.get(
+                    "enabled", False
+                )
+                self.script_editors[name] = item.get(
+                    "source", ""
+                )
+
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    def prepare_batch(self, *args):
         if not self.models:
-            QMessageBox.warning(
-                self, "Empty Queue", "Import RBXM files first."
+            self.show_message(
+                "Empty Queue",
+                "Import some RBXM models first."
             )
             return
 
         self.save_config()
 
-        selected = [
-            name for name in SCRIPT_TYPES
-            if self.enabled[name].isChecked()
-        ]
-
         manifest = {
-            "models": [
-                {
-                    "source": str(model),
-                    "output": str(OUTPUT / model.name),
-                    "name": self.model_name.text() or model.stem,
-                    "description": self.description.text(),
-                    "selected_scripts": selected
-                }
-                for model in self.models
-            ]
+            "models": []
         }
 
-        manifest_path = OUTPUT / "batch_manifest.json"
+        for model in self.models:
+            selected = [
+                name for name in SCRIPT_TYPES
+                if self.script_enabled[name].active
+            ]
 
-        manifest_path.write_text(
+            manifest["models"].append({
+                "source": str(model),
+                "name": self.model_name.text or model.stem,
+                "description": self.description.text,
+                "selected_scripts": selected
+            })
+
+        path = OUTPUT / "batch_manifest.json"
+
+        path.write_text(
             json.dumps(manifest, indent=4),
             encoding="utf-8"
         )
 
-        self.status.setText(
+        self.status.text = (
             f"Prepared {len(self.models)} models"
         )
 
-        QMessageBox.information(
-            self,
+        self.show_message(
             "Batch Prepared",
-            f"Manifest saved to:\n{manifest_path}\n\n"
-            "Binary model modification and publishing "
+            f"Manifest saved:\n{path}\n\n"
+            "RBXM modification and Roblox publishing "
             "are not implemented yet."
         )
 
+    def show_message(self, title, message):
+        popup = Popup(
+            title=title,
+            content=Label(text=message),
+            size_hint=(0.85, 0.4)
+        )
+        popup.open()
+
 
 if __name__ == "__main__":
-    app = QApplication(sys.argv)
-    window = ModelBot()
-    window.show()
-    sys.exit(app.exec())
+    ModelBot().run()
